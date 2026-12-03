@@ -34,14 +34,20 @@ from suggestions import (
     suggest_activities,
 )
 
+import os
 import sqlite3
+import time
 from pathlib import Path
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.express as px
+import requests
 import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 # =========================================================
@@ -67,6 +73,21 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+def _send_telegram_alert(text):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": text},
+            timeout=6,
+        )
+    except Exception:
+        pass
 
 
 # =========================================================
@@ -524,39 +545,80 @@ if st.session_state["panel"] == "overview":
             )
 
     st.divider()
-    st.subheader("🎯 Focus Session & Daily Check-In")
+    st.subheader("🎯 Live Pomodoro Timer & Daily Check-In")
     f_col1, f_col2 = st.columns(2)
 
     with f_col1:
-        st.markdown("**⏱️ Quick Focus Logger**")
-        focus_preset = st.selectbox(
-            "Session block",
+        st.markdown("**⏳ Live Focus Countdown Timer**")
+        st.session_state.setdefault("pomo_running", False)
+        st.session_state.setdefault("pomo_end_ts", None)
+        st.session_state.setdefault("pomo_cfg", None)
+
+        pomo_mode = st.selectbox(
+            "Timer duration",
             [
-                ("25 min Focus (0.50h)", "Work", 0.50),
-                ("50 min Deep Work (0.75h)", "Work", 0.75),
-                ("45 min Study Block (0.75h)", "Study", 0.75),
-                ("15 min Reset Break (0.25h)", "Personal Care", 0.25),
+                ("25 min Pomodoro (0.50h logged)", 25 * 60, "Work", 0.50),
+                ("50 min Deep Work (0.75h logged)", 50 * 60, "Work", 0.75),
+                ("45 min Study Sprint (0.75h logged)", 45 * 60, "Study", 0.75),
+                ("15 sec Demo Test (0.25h logged)", 15, "Study", 0.25),
             ],
             format_func=lambda item: item[0],
-            key="focus_session_preset",
+            key="pomo_mode_select",
         )
-        focus_note = st.text_input(
-            "Session topic",
-            placeholder="e.g. SQL queries, API check",
-            key="focus_session_note",
+        pomo_topic = st.text_input(
+            "Focus topic",
+            placeholder="e.g. SQL window functions, PPT demo",
+            key="pomo_topic_input",
         )
-        if st.button("✅ Log Completed Focus Block", use_container_width=True, key="log_focus_block_btn"):
-            saved, message = save_activity(
-                today,
-                focus_preset[1],
-                focus_preset[2],
-                focus_note or focus_preset[0],
-            )
-            if saved:
-                st.success(f"Logged {focus_preset[0]}!")
+
+        p_btn1, p_btn2 = st.columns(2)
+        with p_btn1:
+            if st.button("▶️ Start Timer", use_container_width=True, disabled=st.session_state["pomo_running"]):
+                st.session_state["pomo_running"] = True
+                st.session_state["pomo_end_ts"] = time.time() + pomo_mode[1]
+                st.session_state["pomo_cfg"] = {
+                    "label": pomo_mode[0],
+                    "category": pomo_mode[2],
+                    "log_hours": pomo_mode[3],
+                    "topic": pomo_topic.strip() or pomo_mode[0],
+                }
+                st.rerun()
+
+        with p_btn2:
+            if st.button("⏹️ Reset Timer", use_container_width=True, disabled=not st.session_state["pomo_running"]):
+                st.session_state["pomo_running"] = False
+                st.session_state["pomo_end_ts"] = None
+                st.session_state["pomo_cfg"] = None
+                st.rerun()
+
+        if st.session_state["pomo_running"] and st.session_state["pomo_end_ts"]:
+            rem_sec = int(round(st.session_state["pomo_end_ts"] - time.time()))
+            cfg = st.session_state["pomo_cfg"] or {}
+            if rem_sec > 0:
+                mins, secs = divmod(rem_sec, 60)
+                st.info(f"⏳ **{cfg.get('topic', 'Focus')}** — Time remaining: **`{mins:02d}:{secs:02d}`**")
+                time.sleep(1)
                 st.rerun()
             else:
-                st.error(message)
+                st.session_state["pomo_running"] = False
+                st.session_state["pomo_end_ts"] = None
+                st.session_state["pomo_cfg"] = None
+                saved, msg = save_activity(
+                    today,
+                    cfg.get("category", "Work"),
+                    float(cfg.get("log_hours", 0.5)),
+                    f"Pomodoro completed: {cfg.get('topic', 'Focus session')}",
+                )
+                if saved:
+                    _send_telegram_alert(
+                        f"🎉 *Focus Session Completed!*\n"
+                        f"🎯 *Topic:* {cfg.get('topic', 'Focus session')}\n"
+                        f"⏱️ *Logged:* {cfg.get('log_hours', 0.5):.2f}h ({cfg.get('category', 'Work')})"
+                    )
+                    st.success(f"✅ Focus timer finished! Logged {cfg.get('log_hours', 0.5):.2f}h.")
+                    st.rerun()
+                else:
+                    st.warning(f"Timer finished, but could not auto-log: {msg}")
 
     with f_col2:
         st.markdown("**📝 Daily Check-In**")
@@ -856,16 +918,20 @@ if st.session_state["panel"] == "balance":
 
     try:
         week_df = load_activities(today_ist - timedelta(days=6), today_ist)
+        prev_week_df = load_activities(today_ist - timedelta(days=13), today_ist - timedelta(days=7))
         todays_plans = load_planned_activities(today_ist, today_ist)
         logged_today = get_daily_total(today_ist)
         goals = merge_goals(load_goal_hours())
         latest_checkin = load_daily_checkin(today_ist)
     except (sqlite3.Error, pd.errors.DatabaseError) as error:
         st.error(f"Could not load data for suggestions: {error}")
-        week_df, todays_plans, logged_today = pd.DataFrame(), pd.DataFrame(), 0.0
+        week_df, prev_week_df, todays_plans, logged_today = (
+            pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), 0.0
+        )
         goals, latest_checkin = merge_goals({}), None
 
     weekly = weekly_balance(week_df, today_ist, goals)
+    prev_weekly = weekly_balance(prev_week_df, today_ist - timedelta(days=7), goals)
     plan_windows = planned_windows_today(todays_plans, now_ist)
     pending_hours = pending_planned_hours(plan_windows, now_ist)
     free_hours = remaining_today(logged_today, pending_hours)
@@ -882,28 +948,39 @@ if st.session_state["panel"] == "balance":
 
     st.divider()
 
+    # Week-over-Week Comparison
+    st.subheader("📊 Week-over-Week (WoW) Comparison")
+    st.caption("Current 7-day window compared against the previous 7-day window.")
+
+    cur_total = float(week_df["duration_hours"].sum()) if not week_df.empty else 0.0
+    prev_total = float(prev_week_df["duration_hours"].sum()) if not prev_week_df.empty else 0.0
+    cur_work = float(week_df.loc[week_df["activity_type"] == "Work", "duration_hours"].sum()) if not week_df.empty else 0.0
+    prev_work = float(prev_week_df.loc[prev_week_df["activity_type"] == "Work", "duration_hours"].sum()) if not prev_week_df.empty else 0.0
+    cur_sleep = float(week_df.loc[week_df["activity_type"] == "Sleep", "duration_hours"].sum()) if not week_df.empty else 0.0
+    prev_sleep = float(prev_week_df.loc[prev_week_df["activity_type"] == "Sleep", "duration_hours"].sum()) if not prev_week_df.empty else 0.0
+
+    w1, w2, w3, w4 = st.columns(4)
+    if weekly["score"] is not None and prev_weekly["score"] is not None:
+        w1.metric("Balance Score", f"{weekly['score']}", delta=f"{weekly['score'] - prev_weekly['score']:+d} pts")
+    else:
+        w1.metric("Balance Score", "—" if weekly["score"] is None else f"{weekly['score']}", delta="No prior week")
+
+    w2.metric("Total Logged", f"{cur_total:.1f} h", delta=f"{cur_total - prev_total:+.1f} h")
+    w3.metric("Work Hours", f"{cur_work:.1f} h", delta=f"{cur_work - prev_work:+.1f} h", delta_color="inverse")
+    w4.metric("Sleep Hours", f"{cur_sleep:.1f} h", delta=f"{cur_sleep - prev_sleep:+.1f} h")
+
+    st.divider()
+
     st.subheader("🤖 Weekly Health & Productivity Coach")
     with st.spinner("Analyzing your weekly routine..."):
         from ai_coach import get_ai_weekly_coach_insights
 
-        week_work = (
-            float(week_df.loc[week_df["activity_type"] == "Work", "duration_hours"].sum())
-            if not week_df.empty
-            else 0.0
-        )
-        week_sleep = (
-            float(week_df.loc[week_df["activity_type"] == "Sleep", "duration_hours"].sum())
-            if not week_df.empty
-            else 0.0
-        )
-        total_week_hrs = float(week_df["duration_hours"].sum()) if not week_df.empty else 0.0
         score_val = weekly["score"] if weekly["score"] is not None else 50
-
         ai_advice = get_ai_weekly_coach_insights(
             week_df,
-            total_week_hrs,
-            week_work,
-            week_sleep,
+            cur_total,
+            cur_work,
+            cur_sleep,
             score_val,
             latest_checkin=latest_checkin,
         )
@@ -1153,244 +1230,3 @@ if st.session_state["panel"] == "planner":
                     is_planned & (plan_rows["_start_dt"] <= now_local)
                     & (plan_rows["_end_dt"] > now_local)
                 ].copy()
-                upcoming_df = plan_rows[
-                    is_planned & (plan_rows["_start_dt"] > now_local)
-                ].copy()
-                completed_df = plan_rows[plan_rows["status"].eq("Completed")].copy()
-                activity_failed_df = plan_rows[plan_rows["status"].eq("Failed")].copy()
-
-                try:
-                    reminder_df = load_reminder_history(planner_from, planner_to)
-                except sqlite3.Error as error:
-                    st.error(f"Could not load reminder history: {error}")
-                    reminder_df = pd.DataFrame()
-
-                if reminder_df.empty:
-                    failed_df = pd.DataFrame()
-                    sent_df = pd.DataFrame()
-                else:
-                    failed_df = reminder_df[reminder_df["reminder_status"].eq("Failed")].copy()
-                    sent_df = reminder_df[reminder_df["reminder_status"].eq("Sent")].copy()
-
-                def _show_plan_table(frame):
-                    if frame.empty:
-                        st.info("Nothing to show in this section right now.")
-                        return
-                    view = frame.drop(
-                        columns=[c for c in ["_start_dt", "_end_dt"] if c in frame.columns]
-                    ).copy()
-                    view["activity_date"] = view["activity_date"].astype(str)
-                    columns = ["id", "activity_date", "start_time", "end_time", "activity_type", "status", "notes"]
-                    if "activity_failure_reason" in view.columns:
-                        view = view.rename(columns={"activity_failure_reason": "why_failed"})
-                        columns.append("why_failed")
-                    st.dataframe(view[columns], use_container_width=True, hide_index=True)
-
-                def _show_reminder_table(frame):
-                    if frame.empty:
-                        st.info("No notification records in this section.")
-                        return
-                    columns = [
-                        "reminder_id",
-                        "activity_id",
-                        "activity_date",
-                        "start_time",
-                        "activity_type",
-                        "channel",
-                        "reminder_at",
-                        "reminder_status",
-                    ]
-                    if "failure_reason" in frame.columns:
-                        columns.append("failure_reason")
-                    st.dataframe(frame[columns], use_container_width=True, hide_index=True)
-
-                st.subheader("📌 Activity & Notification Status")
-                status_tabs = st.tabs([
-                    f"🟢 Active ({len(active_df)})",
-                    f"📅 Upcoming ({len(upcoming_df)})",
-                    f"❌ Activity Failed ({len(activity_failed_df)})",
-                    f"📨 Notification Failed ({len(failed_df)})",
-                    f"📨 Sent ({len(sent_df)})",
-                    f"✅ Completed ({len(completed_df)})",
-                ])
-                with status_tabs[0]:
-                    _show_plan_table(active_df)
-                with status_tabs[1]:
-                    _show_plan_table(upcoming_df)
-                with status_tabs[2]:
-                    _show_plan_table(activity_failed_df)
-                    st.caption(
-                        "Activity Failed means its planned end time passed while it was still marked Planned. "
-                        "If you did complete it, select it below and set the status to Completed, "
-                        "and its hours will be added to the dashboard."
-                    )
-                with status_tabs[3]:
-                    _show_reminder_table(failed_df)
-                    st.caption(
-                        "Notification Failed applies only to the individual email, Telegram, SMS or voice attempt. "
-                        "It does not change the activity status."
-                    )
-                with status_tabs[4]:
-                    _show_reminder_table(sent_df)
-                    st.caption(
-                        "Sent means the provider accepted the notification request. "
-                        "Check the provider dashboard for final delivery details."
-                    )
-                with status_tabs[5]:
-                    _show_plan_table(completed_df)
-                    st.caption(
-                        "Completed plans are added automatically to the dashboard activity log "
-                        "(duration = end time minus start time, within the 24-hour daily limit)."
-                    )
-
-                st.divider()
-                st.subheader("All planned activities")
-                display_plans = planned_df.copy()
-                display_plans["activity_date"] = display_plans["activity_date"].astype(str)
-                st.dataframe(
-                    display_plans[
-                        [
-                            "id",
-                            "activity_date",
-                            "start_time",
-                            "end_time",
-                            "activity_type",
-                            "status",
-                            "notes",
-                            "activity_failure_reason",
-                        ]
-                    ],
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-                plan_ids = planned_df["id"].astype(int).tolist()
-                selected_plan_id = st.selectbox(
-                    "Select a planned activity to manage",
-                    plan_ids,
-                    format_func=lambda plan_id: (
-                        f"#{plan_id} | "
-                        f"{planned_df.loc[planned_df['id'] == plan_id, 'activity_date'].iloc[0]} | "
-                        f"{planned_df.loc[planned_df['id'] == plan_id, 'activity_type'].iloc[0]}"
-                    ),
-                    key="selected_planned_activity_id",
-                )
-                selected_plan = planned_df.loc[planned_df["id"] == selected_plan_id].iloc[0]
-
-                selected_start = datetime.strptime(str(selected_plan["start_time"]), "%H:%M").time()
-                selected_end = datetime.strptime(str(selected_plan["end_time"]), "%H:%M").time()
-
-                st.subheader("✏️ Edit planned activity")
-                with st.form("edit_planned_activity_form"):
-                    edit_plan_col1, edit_plan_col2 = st.columns(2)
-                    with edit_plan_col1:
-                        edit_plan_date = st.date_input(
-                            "Edit date",
-                            value=selected_plan["activity_date"],
-                            key="edit_planned_date",
-                        )
-                        edit_plan_type = st.selectbox(
-                            "Edit activity",
-                            ACTIVITIES,
-                            index=(
-                                ACTIVITIES.index(selected_plan["activity_type"])
-                                if selected_plan["activity_type"] in ACTIVITIES
-                                else 0
-                            ),
-                            key="edit_planned_type",
-                        )
-                        edit_plan_start = st.time_input(
-                            "Edit start time",
-                            value=selected_start,
-                            key="edit_planned_start",
-                        )
-                    with edit_plan_col2:
-                        edit_plan_end = st.time_input(
-                            "Edit end time",
-                            value=selected_end,
-                            key="edit_planned_end",
-                        )
-                        edit_plan_notes = st.text_input(
-                            "Edit notes",
-                            value="" if pd.isna(selected_plan["notes"]) else str(selected_plan["notes"]),
-                            max_chars=200,
-                            key="edit_planned_notes",
-                        )
-
-                    update_plan_clicked = st.form_submit_button("Update planned activity")
-
-                if update_plan_clicked:
-                    try:
-                        updated, message = update_planned_activity(
-                            selected_plan_id,
-                            edit_plan_date,
-                            edit_plan_type,
-                            edit_plan_start.strftime("%H:%M"),
-                            edit_plan_end.strftime("%H:%M"),
-                            edit_plan_notes,
-                        )
-                        if updated:
-                            st.success(message)
-                            st.rerun()
-                        else:
-                            st.error(message)
-                    except sqlite3.Error as error:
-                        st.error(f"Could not update planned activity: {error}")
-
-                status_col, delete_col = st.columns(2)
-                with status_col:
-                    status_options = ["Planned", "Completed", "Failed", "Cancelled"]
-                    current_status = str(selected_plan["status"])
-                    if current_status not in status_options:
-                        current_status = "Planned"
-                    new_plan_status = st.selectbox(
-                        "Activity status",
-                        status_options,
-                        index=status_options.index(current_status),
-                        key="planned_activity_status",
-                    )
-                    if st.button("Update status", key="update_planned_status"):
-                        try:
-                            changed, message = update_planned_activity_status(
-                                selected_plan_id, new_plan_status
-                            )
-                            if changed:
-                                st.success(message)
-                                st.rerun()
-                            else:
-                                st.error(message)
-                        except sqlite3.Error as error:
-                            st.error(f"Could not update status: {error}")
-
-                with delete_col:
-                    confirm_plan_delete = st.checkbox(
-                        f"Confirm deletion of planned activity #{selected_plan_id}",
-                        key=f"confirm_planned_delete_{selected_plan_id}",
-                    )
-                    if st.button("🗑️ Delete planned activity", key="delete_planned_activity"):
-                        if not confirm_plan_delete:
-                            st.warning("Please confirm before deleting this planned activity.")
-                        else:
-                            try:
-                                if delete_planned_activity(selected_plan_id):
-                                    st.success("Planned activity deleted successfully.")
-                                    st.rerun()
-                                else:
-                                    st.error("Planned activity not found.")
-                            except sqlite3.Error as error:
-                                st.error(f"Could not delete planned activity: {error}")
-
-
-# =========================================================
-# 11. FOOTER
-# =========================================================
-
-st.divider()
-
-st.caption("Work-Life Balance Manager | Python • Streamlit • SQLite • Plotly")
-
-st.caption(
-    "Records are stored locally in SQLite on this computer. "
-    "Back up the database regularly. \n"
-    "\n Application developed by Virbhadra Yalsangi."
-)

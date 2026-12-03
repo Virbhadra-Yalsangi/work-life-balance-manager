@@ -1,11 +1,13 @@
 import os
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
 import database
+from database import load_goal_hours
+from suggestions import merge_goals, weekly_balance
 
 try:
     from ai_coach import parse_natural_language_activities
@@ -14,9 +16,32 @@ except ImportError:
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
+CATEGORY_LOOKUP = {
+    "work": "Work",
+    "study": "Study",
+    "sleep": "Sleep",
+    "exercise": "Exercise",
+    "family": "Family & Friends",
+    "friends": "Family & Friends",
+    "personal": "Personal Care",
+    "care": "Personal Care",
+    "commute": "Commute",
+    "meals": "Meals",
+    "leisure": "Leisure",
+    "other": "Other",
+}
+
 
 def _api_url(token, method):
     return f"https://api.telegram.org/bot{token}/{method}"
+
+
+def _send_msg(token, chat_id, text):
+    requests.post(
+        _api_url(token, "sendMessage"),
+        json={"chat_id": chat_id, "text": text},
+        timeout=10,
+    )
 
 
 def handle_callback(token, callback_query):
@@ -71,35 +96,90 @@ def handle_text_message(token, message):
         return
 
     text = (message.get("text") or "").strip()
-    if not text or text.startswith("/start"):
-        requests.post(
-            _api_url(token, "sendMessage"),
-            json={
-                "chat_id": chat_id,
-                "text": "👋 Send me what you did today (e.g., 'Studied 2 hours and 1 hour exercise') and I will log it to your dashboard!",
-            },
-            timeout=10,
+    if not text:
+        return
+
+    lower_text = text.lower()
+
+    if lower_text.startswith("/start") or lower_text.startswith("/help"):
+        _send_msg(
+            token,
+            chat_id,
+            "👋 *Work-Life Balance Bot Commands:*\n"
+            "• `/today` — Today's logged & remaining hours + streak\n"
+            "• `/score` — 7-day Weekly Balance Score\n"
+            "• `/log Work 2` — Quick log hours by category\n"
+            "• Or send natural text like: `Studied 2 hours and 1 hour exercise`",
         )
         return
 
+    if lower_text.startswith("/today"):
+        today_d = date.today()
+        logged = database.get_daily_total(today_d)
+        rem = max(0.0, 24.0 - logged)
+        streak = database.get_logging_streak(today_d)
+        _send_msg(
+            token,
+            chat_id,
+            f"📅 *Today ({today_d}):*\n"
+            f"✅ Logged: *{logged:.2f}h*\n"
+            f"⏳ Remaining in 24h: *{rem:.2f}h*\n"
+            f"🔥 Logging Streak: *{streak} day(s)*",
+        )
+        return
+
+    if lower_text.startswith("/score"):
+        today_d = date.today()
+        week_df = database.load_activities(today_d - timedelta(days=6), today_d)
+        goals = merge_goals(load_goal_hours())
+        res = weekly_balance(week_df, today_d, goals)
+        score_str = "N/A" if res["score"] is None else f"{res['score']} / 100"
+        _send_msg(
+            token,
+            chat_id,
+            f"⚖️ *Weekly Balance Score:* *{score_str}*\n"
+            f"📌 Status: *{res.get('label', '')}*\n"
+            f"🗓️ Active days (last 7): *{res.get('active_days', 0)}*",
+        )
+        return
+
+    if lower_text.startswith("/log"):
+        parts = text.split()
+        if len(parts) < 3:
+            _send_msg(token, chat_id, "Usage: `/log Work 2` or `/log Exercise 0.75`")
+            return
+        cat_key = parts[1].lower()
+        cat_name = CATEGORY_LOOKUP.get(cat_key)
+        if not cat_name:
+            _send_msg(
+                token,
+                chat_id,
+                f"⚠️ Unknown category '{parts[1]}'. Try: Work, Study, Sleep, Exercise, Leisure, Meals, Personal Care.",
+            )
+            return
+        try:
+            hrs = float(parts[2])
+        except ValueError:
+            _send_msg(token, chat_id, "⚠️ Hours must be a number, e.g. `/log Work 2`")
+            return
+
+        note_txt = " ".join(parts[3:]).strip() or "Logged via Telegram /log"
+        ok, msg = database.save_activity(date.today(), cat_name, hrs, note_txt)
+        icon = "✅" if ok else "⚠️"
+        _send_msg(token, chat_id, f"{icon} {cat_name} ({hrs:.2f}h) — {msg}")
+        return
+
     if parse_natural_language_activities is None:
-        requests.post(
-            _api_url(token, "sendMessage"),
-            json={
-                "chat_id": chat_id,
-                "text": "ℹ️ Quick-log parser is not enabled yet. Tap ✅ or ❌ on reminders or log directly in the app.",
-            },
-            timeout=10,
+        _send_msg(
+            token,
+            chat_id,
+            "ℹ️ Try `/today`, `/score`, `/log Work 2`, or tap ✅ / ❌ on reminders.",
         )
         return
 
     items, err = parse_natural_language_activities(text, date.today())
     if err or not items:
-        requests.post(
-            _api_url(token, "sendMessage"),
-            json={"chat_id": chat_id, "text": f"⚠️ Could not log: {err or 'No activities detected.'}"},
-            timeout=10,
-        )
+        _send_msg(token, chat_id, f"⚠️ Could not log: {err or 'No activities detected.'}")
         return
 
     lines = []
@@ -115,11 +195,7 @@ def handle_text_message(token, message):
         icon = "✅" if ok else "⚠️"
         lines.append(f"{icon} {item['activity_type']} ({item['duration_hours']}h) - {msg}")
 
-    requests.post(
-        _api_url(token, "sendMessage"),
-        json={"chat_id": chat_id, "text": "\n".join(lines)},
-        timeout=10,
-    )
+    _send_msg(token, chat_id, "\n".join(lines))
 
 
 def run_polling():
@@ -129,7 +205,7 @@ def run_polling():
         return
 
     database.initialize_database()
-    print("Two-way Telegram bot listening for button taps and quick-logs... (Ctrl+C to stop)")
+    print("Two-way Telegram bot listening for commands, button taps & quick-logs... (Ctrl+C to stop)")
     offset = 0
 
     while True:

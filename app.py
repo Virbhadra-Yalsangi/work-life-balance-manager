@@ -948,7 +948,6 @@ if st.session_state["panel"] == "balance":
 
     st.divider()
 
-    # Week-over-Week Comparison
     st.subheader("📊 Week-over-Week (WoW) Comparison")
     st.caption("Current 7-day window compared against the previous 7-day window.")
 
@@ -1206,6 +1205,7 @@ if st.session_state["panel"] == "planner":
                 planned_df = pd.DataFrame()
 
             if planned_df.empty:
+                st.session_state.pop("managed_plan_id", None)
                 st.info("No planned activities found in this date range. Add a plan in the first tab.")
             else:
                 india_tz = ZoneInfo("Asia/Kolkata")
@@ -1230,3 +1230,258 @@ if st.session_state["panel"] == "planner":
                     is_planned & (plan_rows["_start_dt"] <= now_local)
                     & (plan_rows["_end_dt"] > now_local)
                 ].copy()
+                upcoming_df = plan_rows[
+                    is_planned & (plan_rows["_start_dt"] > now_local)
+                ].copy()
+                completed_df = plan_rows[plan_rows["status"].eq("Completed")].copy()
+                activity_failed_df = plan_rows[plan_rows["status"].eq("Failed")].copy()
+
+                try:
+                    reminder_df = load_reminder_history(planner_from, planner_to)
+                except sqlite3.Error as error:
+                    st.error(f"Could not load reminder history: {error}")
+                    reminder_df = pd.DataFrame()
+
+                if reminder_df.empty:
+                    failed_df = pd.DataFrame()
+                    sent_df = pd.DataFrame()
+                else:
+                    failed_df = reminder_df[reminder_df["reminder_status"].eq("Failed")].copy()
+                    sent_df = reminder_df[reminder_df["reminder_status"].eq("Sent")].copy()
+
+                def _show_plan_table(frame):
+                    if frame.empty:
+                        st.info("Nothing to show in this section right now.")
+                        return
+                    view = frame.drop(
+                        columns=[c for c in ["_start_dt", "_end_dt"] if c in frame.columns]
+                    ).copy()
+                    view["activity_date"] = view["activity_date"].astype(str)
+                    columns = ["id", "activity_date", "start_time", "end_time", "activity_type", "status", "notes"]
+                    if "activity_failure_reason" in view.columns:
+                        view["activity_failure_reason"] = view["activity_failure_reason"].fillna("").astype(str)
+                        view = view.rename(columns={"activity_failure_reason": "why_failed"})
+                        columns.append("why_failed")
+                    st.dataframe(view[columns], use_container_width=True, hide_index=True)
+
+                def _show_reminder_table(frame):
+                    if frame.empty:
+                        st.info("No notification records in this section.")
+                        return
+                    columns = [
+                        "reminder_id",
+                        "activity_id",
+                        "activity_date",
+                        "start_time",
+                        "activity_type",
+                        "channel",
+                        "reminder_at",
+                        "reminder_status",
+                    ]
+                    if "failure_reason" in frame.columns:
+                        columns.append("failure_reason")
+                    st.dataframe(frame[columns], use_container_width=True, hide_index=True)
+
+                st.subheader("📌 Activity & Notification Status")
+                status_tabs = st.tabs([
+                    f"🟢 Active ({len(active_df)})",
+                    f"📅 Upcoming ({len(upcoming_df)})",
+                    f"❌ Activity Failed ({len(activity_failed_df)})",
+                    f"📨 Notification Failed ({len(failed_df)})",
+                    f"📨 Sent ({len(sent_df)})",
+                    f"✅ Completed ({len(completed_df)})",
+                ])
+                with status_tabs[0]:
+                    _show_plan_table(active_df)
+                with status_tabs[1]:
+                    _show_plan_table(upcoming_df)
+                with status_tabs[2]:
+                    _show_plan_table(activity_failed_df)
+                    st.caption(
+                        "Activity Failed means its planned end time passed while it was still marked Planned. "
+                        "If you did complete it, select it below and set the status to Completed, "
+                        "and its hours will be added to the dashboard."
+                    )
+                with status_tabs[3]:
+                    _show_reminder_table(failed_df)
+                    st.caption(
+                        "Notification Failed applies only to the individual email, Telegram, SMS or voice attempt. "
+                        "It does not change the activity status."
+                    )
+                with status_tabs[4]:
+                    _show_reminder_table(sent_df)
+                    st.caption(
+                        "Sent means the provider accepted the notification request. "
+                        "Check the provider dashboard for final delivery details."
+                    )
+                with status_tabs[5]:
+                    _show_plan_table(completed_df)
+                    st.caption(
+                        "Completed plans are added automatically to the dashboard activity log "
+                        "(duration = end time minus start time, within the 24-hour daily limit)."
+                    )
+
+                st.divider()
+                st.subheader("All planned activities")
+                display_plans = planned_df.copy()
+                display_plans["activity_date"] = display_plans["activity_date"].astype(str)
+                display_plans["activity_failure_reason"] = (
+                    display_plans["activity_failure_reason"].fillna("").astype(str)
+                )
+                st.dataframe(
+                    display_plans[
+                        [
+                            "id",
+                            "activity_date",
+                            "start_time",
+                            "end_time",
+                            "activity_type",
+                            "status",
+                            "notes",
+                            "activity_failure_reason",
+                        ]
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                plan_ids = planned_df["id"].astype(int).tolist()
+                st.session_state.setdefault("managed_plan_id", plan_ids[0])
+                if st.session_state["managed_plan_id"] not in plan_ids:
+                    st.session_state["managed_plan_id"] = plan_ids[0]
+
+                selected_plan_id = st.selectbox(
+                    "Select a planned activity to manage",
+                    plan_ids,
+                    index=plan_ids.index(st.session_state["managed_plan_id"]),
+                    format_func=lambda plan_id: (
+                        f"#{plan_id} | "
+                        f"{planned_df.loc[planned_df['id'] == plan_id, 'activity_date'].iloc[0]} | "
+                        f"{planned_df.loc[planned_df['id'] == plan_id, 'start_time'].iloc[0]}–"
+                        f"{planned_df.loc[planned_df['id'] == plan_id, 'end_time'].iloc[0]} | "
+                        f"{planned_df.loc[planned_df['id'] == plan_id, 'activity_type'].iloc[0]} "
+                        f"({planned_df.loc[planned_df['id'] == plan_id, 'status'].iloc[0]})"
+                    ),
+                    key="selected_planned_activity_id",
+                )
+                st.session_state["managed_plan_id"] = selected_plan_id
+                selected_plan = planned_df.loc[planned_df["id"] == selected_plan_id].iloc[0]
+
+                selected_start = datetime.strptime(str(selected_plan["start_time"]), "%H:%M").time()
+                selected_end = datetime.strptime(str(selected_plan["end_time"]), "%H:%M").time()
+
+                st.subheader("✏️ Edit planned activity")
+                with st.form("edit_planned_activity_form"):
+                    edit_plan_col1, edit_plan_col2 = st.columns(2)
+                    with edit_plan_col1:
+                        edit_plan_date = st.date_input(
+                            "Edit date",
+                            value=date.fromisoformat(str(selected_plan["activity_date"])),
+                            key="edit_planned_date",
+                        )
+                        edit_plan_type = st.selectbox(
+                            "Edit activity",
+                            ACTIVITIES,
+                            index=(
+                                ACTIVITIES.index(selected_plan["activity_type"])
+                                if selected_plan["activity_type"] in ACTIVITIES
+                                else 0
+                            ),
+                            key="edit_planned_type",
+                        )
+                        edit_plan_start = st.time_input(
+                            "Edit start time",
+                            value=selected_start,
+                            key="edit_planned_start",
+                        )
+                    with edit_plan_col2:
+                        edit_plan_end = st.time_input(
+                            "Edit end time",
+                            value=selected_end,
+                            key="edit_planned_end",
+                        )
+                        edit_plan_notes = st.text_input(
+                            "Edit notes",
+                            value="" if pd.isna(selected_plan["notes"]) else str(selected_plan["notes"]),
+                            max_chars=200,
+                            key="edit_planned_notes",
+                        )
+
+                    update_plan_clicked = st.form_submit_button("Update planned activity")
+
+                if update_plan_clicked:
+                    try:
+                        updated, message = update_planned_activity(
+                            selected_plan_id,
+                            edit_plan_date,
+                            edit_plan_type,
+                            edit_plan_start.strftime("%H:%M"),
+                            edit_plan_end.strftime("%H:%M"),
+                            edit_plan_notes,
+                        )
+                        if updated:
+                            st.success(message)
+                            st.rerun()
+                        else:
+                            st.error(message)
+                    except sqlite3.Error as error:
+                        st.error(f"Could not update planned activity: {error}")
+
+                status_col, delete_col = st.columns(2)
+                with status_col:
+                    status_options = ["Planned", "Completed", "Failed", "Cancelled"]
+                    current_status = str(selected_plan["status"])
+                    if current_status not in status_options:
+                        current_status = "Planned"
+                    new_plan_status = st.selectbox(
+                        "Activity status",
+                        status_options,
+                        index=status_options.index(current_status),
+                        key="planned_activity_status",
+                    )
+                    if st.button("Update status", key="update_planned_status"):
+                        try:
+                            changed, message = update_planned_activity_status(
+                                selected_plan_id, new_plan_status
+                            )
+                            if changed:
+                                st.success(message)
+                                st.rerun()
+                            else:
+                                st.error(message)
+                        except sqlite3.Error as error:
+                            st.error(f"Could not update status: {error}")
+
+                with delete_col:
+                    confirm_plan_delete = st.checkbox(
+                        f"Confirm deletion of planned activity #{selected_plan_id}",
+                        key=f"confirm_planned_delete_{selected_plan_id}",
+                    )
+                    if st.button("🗑️ Delete planned activity", key="delete_planned_activity"):
+                        if not confirm_plan_delete:
+                            st.warning("Please confirm before deleting this planned activity.")
+                        else:
+                            try:
+                                if delete_planned_activity(selected_plan_id):
+                                    st.session_state.pop("managed_plan_id", None)
+                                    st.success("Planned activity deleted successfully.")
+                                    st.rerun()
+                                else:
+                                    st.error("Planned activity not found.")
+                            except sqlite3.Error as error:
+                                st.error(f"Could not delete planned activity: {error}")
+
+
+# =========================================================
+# 11. FOOTER
+# =========================================================
+
+st.divider()
+
+st.caption("Work-Life Balance Manager | Python • Streamlit • SQLite • Plotly")
+
+st.caption(
+    "Records are stored locally in SQLite on this computer. "
+    "Back up the database regularly. \n"
+    "\n Application developed by Virbhadra Yalsangi."
+)

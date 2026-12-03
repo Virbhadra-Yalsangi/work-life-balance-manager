@@ -1,10 +1,12 @@
 import json
+import shutil
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import pandas as pd
 
 DB_PATH = Path(__file__).resolve().parent / "data" / "work_life_balance.db"
+BACKUP_DIR = Path(__file__).resolve().parent / "data" / "backups"
 
 ALL_CHANNELS = ["telegram", "email"]
 
@@ -89,6 +91,30 @@ def get_enabled_channels(*args, **kwargs):
     return ["telegram", "email"]
 
 
+# --- BACKUP & SAFETY HELPERS ---
+
+def create_database_backup():
+    if not DB_PATH.exists():
+        return False, "Database file does not exist yet.", None
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_file = BACKUP_DIR / f"work_life_balance_backup_{stamp}.db"
+        shutil.copy2(DB_PATH, backup_file)
+        return True, f"Backup created: {backup_file.name}", str(backup_file)
+    except Exception as e:
+        return False, f"Backup failed: {e}", None
+
+
+def get_database_backup_bytes():
+    if not DB_PATH.exists():
+        return None
+    try:
+        return DB_PATH.read_bytes()
+    except Exception:
+        return None
+
+
 # --- ACTIVITY DATABASE FUNCTIONS ---
 
 def load_activities(start_date, end_date):
@@ -102,7 +128,22 @@ def load_activities(start_date, end_date):
     return df
 
 
-def save_activity(activity_date, activity_type, duration_hours, notes="", energy_level=3):
+def save_activity(activity_date, activity_type, duration_hours, notes="", energy_level=3, allow_over_24h=False):
+    dur = float(duration_hours)
+    if dur <= 0:
+        return False, "Duration must be greater than 0 hours."
+    if dur > 24.0 and not allow_over_24h:
+        return False, "A single activity cannot exceed 24.0 hours."
+
+    current_day_total = get_daily_total(activity_date)
+    if not allow_over_24h and (current_day_total + dur) > 24.0 + 1e-9:
+        available = max(0.0, 24.0 - current_day_total)
+        return (
+            False,
+            f"Daily limit exceeded for {activity_date}: {current_day_total:.2f}h already logged "
+            f"({available:.2f}h remaining within 24.00h).",
+        )
+
     conn = get_connection()
     cursor = conn.cursor()
     now = datetime.now().isoformat()
@@ -110,7 +151,7 @@ def save_activity(activity_date, activity_type, duration_hours, notes="", energy
         cursor.execute("""
             INSERT INTO activities (activity_date, activity_type, duration_hours, energy_level, notes, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, (str(activity_date), activity_type, float(duration_hours), int(energy_level), notes, now))
+        """, (str(activity_date), activity_type, dur, int(energy_level), notes, now))
         conn.commit()
         return True, "Activity saved successfully!"
     except Exception as e:
@@ -119,15 +160,32 @@ def save_activity(activity_date, activity_type, duration_hours, notes="", energy
         conn.close()
 
 
-def update_activity(record_id, activity_date, activity_type, duration_hours, notes=""):
+def update_activity(record_id, activity_date, activity_type, duration_hours, notes="", allow_over_24h=False):
+    dur = float(duration_hours)
+    if dur <= 0:
+        return False, "Duration must be greater than 0 hours."
+
     conn = get_connection()
     cursor = conn.cursor()
     try:
+        cursor.execute(
+            "SELECT COALESCE(SUM(duration_hours), 0.0) FROM activities WHERE activity_date = ? AND id != ?",
+            (str(activity_date), int(record_id)),
+        )
+        other_hours = float(cursor.fetchone()[0] or 0.0)
+        if not allow_over_24h and (other_hours + dur) > 24.0 + 1e-9:
+            available = max(0.0, 24.0 - other_hours)
+            return (
+                False,
+                f"Daily limit exceeded for {activity_date}: {other_hours:.2f}h logged in other entries "
+                f"({available:.2f}h available).",
+            )
+
         cursor.execute("""
             UPDATE activities
             SET activity_date = ?, activity_type = ?, duration_hours = ?, notes = ?
             WHERE id = ?
-        """, (str(activity_date), activity_type, float(duration_hours), notes, int(record_id)))
+        """, (str(activity_date), activity_type, dur, notes, int(record_id)))
         conn.commit()
         return True, "Activity updated successfully!"
     except Exception as e:
@@ -158,8 +216,39 @@ def get_daily_total(activity_date):
     return float(res) if res else 0.0
 
 
-def get_logging_streak(*args, **kwargs):
-    return 1
+def get_logging_streak(reference_date=None):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT DISTINCT activity_date FROM activities ORDER BY activity_date DESC")
+    rows = cursor.fetchall()
+    conn.close()
+
+    if not rows:
+        return 0
+
+    logged_dates = set()
+    for r in rows:
+        try:
+            logged_dates.add(date.fromisoformat(str(r["activity_date"])))
+        except ValueError:
+            continue
+
+    if not logged_dates:
+        return 0
+
+    anchor = reference_date if isinstance(reference_date, date) else date.today()
+    if anchor in logged_dates:
+        current = anchor
+    elif (anchor - timedelta(days=1)) in logged_dates:
+        current = anchor - timedelta(days=1)
+    else:
+        return 0
+
+    streak = 0
+    while current in logged_dates:
+        streak += 1
+        current -= timedelta(days=1)
+    return streak
 
 
 # --- PLANNED ACTIVITIES & REMINDERS ---
@@ -268,10 +357,25 @@ def update_planned_activity_status(planned_id, status, why_failed=None):
                 t2 = datetime.strptime(e_time, "%H:%M")
                 dur = (t2 - t1).seconds / 3600.0
                 if dur > 0:
-                    cursor.execute("""
-                        INSERT INTO activities (activity_date, activity_type, duration_hours, notes, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                    """, (p_date, p_type, dur, f"Completed plan: {p_notes}", datetime.now().isoformat()))
+                    cursor.execute(
+                        "SELECT COALESCE(SUM(duration_hours), 0.0) FROM activities WHERE activity_date = ?",
+                        (str(p_date),),
+                    )
+                    day_total = float(cursor.fetchone()[0] or 0.0)
+                    remaining_cap = max(0.0, 24.0 - day_total)
+                    log_dur = min(dur, remaining_cap)
+                    if log_dur > 0:
+                        note_suffix = "" if log_dur == dur else f" (capped from {dur:.2f}h to fit 24h daily limit)"
+                        cursor.execute("""
+                            INSERT INTO activities (activity_date, activity_type, duration_hours, notes, created_at)
+                            VALUES (?, ?, ?, ?, ?)
+                        """, (
+                            p_date,
+                            p_type,
+                            log_dur,
+                            f"Completed plan: {p_notes}{note_suffix}",
+                            datetime.now().isoformat(),
+                        ))
 
         conn.commit()
         return True, f"Status updated to {status}!"

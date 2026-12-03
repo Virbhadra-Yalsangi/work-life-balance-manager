@@ -2,6 +2,8 @@ from database import (
     DB_PATH,
     initialize_database,
     get_daily_total,
+    get_logging_streak,
+    get_database_backup_bytes,
     load_activities,
     save_activity,
     update_activity,
@@ -153,6 +155,8 @@ with preset_col1:
             if saved:
                 st.sidebar.success("7h Work added!")
                 st.rerun()
+            else:
+                st.sidebar.warning(message)
         except Exception as e:
             st.sidebar.error(str(e))
 
@@ -163,6 +167,8 @@ with preset_col2:
             if saved:
                 st.sidebar.success("45m Exercise added!")
                 st.rerun()
+            else:
+                st.sidebar.warning(message)
         except Exception as e:
             st.sidebar.error(str(e))
 
@@ -173,6 +179,8 @@ with preset_col3:
             if saved:
                 st.sidebar.success("7h Sleep added!")
                 st.rerun()
+            else:
+                st.sidebar.warning(message)
         except Exception as e:
             st.sidebar.error(str(e))
 
@@ -338,6 +346,7 @@ work_hours = float(df.loc[df["activity_type"] == "Work", "duration_hours"].sum()
 sleep_hours = float(df.loc[df["activity_type"] == "Sleep", "duration_hours"].sum()) if not df.empty else 0.0
 active_days = int(df["activity_date"].nunique()) if not df.empty else 0
 average_per_day = total_hours / active_days if active_days else 0.0
+streak_days = get_logging_streak(today)
 
 try:
     card_now = datetime.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None)
@@ -352,7 +361,12 @@ except (sqlite3.Error, pd.errors.DatabaseError):
     card_week, upcoming_plans = {"score": None, "label": ""}, 0
 
 highlight_cards = [
-    ("overview", "🕒 Overview", f"{total_hours:.1f} h", f"{work_hours:.1f} h work, {sleep_hours:.1f} h sleep"),
+    (
+        "overview",
+        "🕒 Overview",
+        f"{total_hours:.1f} h",
+        f"{work_hours:.1f} h work, {sleep_hours:.1f} h sleep · {streak_days}d streak",
+    ),
     ("analytics", "📈 Analytics", f"{average_per_day:.1f} h", "average per active day"),
     ("records", "🗂️ Records", f"{len(df)}", "activity records"),
     (
@@ -400,7 +414,7 @@ if st.session_state["panel"] == "overview":
         today_hours = get_daily_total(today)
         remaining_hours = max(0.0, 24.0 - today_hours)
 
-        progress_col1, progress_col2 = st.columns([3, 1])
+        progress_col1, progress_col2, streak_col = st.columns([3, 1, 1])
 
         with progress_col1:
             st.write(f"**{today_hours:.2f} of 24 hours logged**")
@@ -411,6 +425,9 @@ if st.session_state["panel"] == "overview":
 
         with progress_col2:
             st.metric("Unlogged hours", f"{remaining_hours:.2f}")
+
+        with streak_col:
+            st.metric("🔥 Logging streak", f"{streak_days} day(s)")
 
         if today_hours > 24:
             st.warning("Today's records exceed 24 hours. Review overlapping entries.")
@@ -720,11 +737,20 @@ if st.session_state["panel"] == "analytics":
 
 
 # =========================================================
-# 9. ACTIVITY RECORDS, CSV EXPORT, EDIT AND DELETE
+# 9. ACTIVITY RECORDS, CSV EXPORT, BACKUP, EDIT AND DELETE
 # =========================================================
 
 if st.session_state["panel"] == "records":
     st.header("🗂️ Activity Records & Export")
+
+    backup_bytes = get_database_backup_bytes()
+    if backup_bytes:
+        st.download_button(
+            "🛡️ Download SQLite Database Backup (.db)",
+            data=backup_bytes,
+            file_name=f"work_life_balance_backup_{today}.db",
+            mime="application/octet-stream",
+        )
 
     if df.empty:
         st.info("No records are available for the selected date range.")
@@ -833,10 +859,11 @@ if st.session_state["panel"] == "balance":
         todays_plans = load_planned_activities(today_ist, today_ist)
         logged_today = get_daily_total(today_ist)
         goals = merge_goals(load_goal_hours())
+        latest_checkin = load_daily_checkin(today_ist)
     except (sqlite3.Error, pd.errors.DatabaseError) as error:
         st.error(f"Could not load data for suggestions: {error}")
         week_df, todays_plans, logged_today = pd.DataFrame(), pd.DataFrame(), 0.0
-        goals = merge_goals({})
+        goals, latest_checkin = merge_goals({}), None
 
     weekly = weekly_balance(week_df, today_ist, goals)
     plan_windows = planned_windows_today(todays_plans, now_ist)
@@ -855,8 +882,8 @@ if st.session_state["panel"] == "balance":
 
     st.divider()
 
-    st.subheader("🤖 AI Weekly Health & Productivity Coach")
-    with st.spinner("Analyzing your weekly routine with Gemini AI..."):
+    st.subheader("🤖 Weekly Health & Productivity Coach")
+    with st.spinner("Analyzing your weekly routine..."):
         from ai_coach import get_ai_weekly_coach_insights
 
         week_work = (
@@ -873,7 +900,12 @@ if st.session_state["panel"] == "balance":
         score_val = weekly["score"] if weekly["score"] is not None else 50
 
         ai_advice = get_ai_weekly_coach_insights(
-            week_df, total_week_hrs, week_work, week_sleep, score_val
+            week_df,
+            total_week_hrs,
+            week_work,
+            week_sleep,
+            score_val,
+            latest_checkin=latest_checkin,
         )
         st.markdown(ai_advice)
 

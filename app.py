@@ -34,6 +34,8 @@ from suggestions import (
     suggest_activities,
 )
 
+from insights import compute_burnout_and_recovery, compute_goal_pace
+
 import os
 import sqlite3
 import time
@@ -948,6 +950,7 @@ if st.session_state["panel"] == "balance":
 
     st.divider()
 
+    # Week-over-Week Comparison
     st.subheader("📊 Week-over-Week (WoW) Comparison")
     st.caption("Current 7-day window compared against the previous 7-day window.")
 
@@ -967,6 +970,27 @@ if st.session_state["panel"] == "balance":
     w2.metric("Total Logged", f"{cur_total:.1f} h", delta=f"{cur_total - prev_total:+.1f} h")
     w3.metric("Work Hours", f"{cur_work:.1f} h", delta=f"{cur_work - prev_work:+.1f} h", delta_color="inverse")
     w4.metric("Sleep Hours", f"{cur_sleep:.1f} h", delta=f"{cur_sleep - prev_sleep:+.1f} h")
+
+    st.divider()
+    st.subheader("🩺 Burnout Risk & Recovery Index")
+    burnout_info = compute_burnout_and_recovery(week_df, latest_checkin)
+    b_col1, b_col2 = st.columns([1, 3])
+    with b_col1:
+        rec_val = "—" if burnout_info["recovery_score"] is None else f"{burnout_info['recovery_score']} / 100"
+        st.metric("Recovery Index", rec_val)
+        st.caption(f"Status: **{burnout_info['risk_level']}**")
+    with b_col2:
+        st.info(burnout_info["summary"])
+        for act in burnout_info["actions"]:
+            st.markdown(f"- {act}")
+
+    if weekly.get("rows"):
+        st.divider()
+        st.subheader("⏳ Goal Pace & Remaining Effort")
+        st.caption("Shows how much effort is still needed across the 7-day window.")
+        pace_rows = compute_goal_pace(weekly["rows"], weekly.get("active_days", 0))
+        for p_item in pace_rows:
+            st.markdown(f"- **{p_item['category']}:** {p_item['status']}")
 
     st.divider()
 
@@ -1482,6 +1506,6 @@ st.caption("Work-Life Balance Manager | Python • Streamlit • SQLite • Plot
 
 st.caption(
     "Records are stored locally in SQLite on this computer. "
-    "Back up the database regularly. \n"
-    "\n Application developed by Virbhadra Yalsangi."
+    "Back up the database regularly.\n\n"
+    "Application developed by Virbhadra Yalsangi."
 )

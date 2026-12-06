@@ -4,6 +4,8 @@ from database import (
     get_daily_total,
     get_logging_streak,
     get_database_backup_bytes,
+    log_day_pack,
+    seed_sample_demo_data,
     load_activities,
     save_activity,
     update_activity,
@@ -33,7 +35,6 @@ from suggestions import (
     remaining_today,
     suggest_activities,
 )
-
 from insights import compute_burnout_and_recovery, compute_goal_pace
 
 import os
@@ -69,11 +70,19 @@ ACTIVITIES = [
     "Other",
 ]
 
+PANEL_OPTIONS = [
+    ("overview", "Overview"),
+    ("balance", "Balance"),
+    ("planner", "Planner"),
+    ("analytics", "Analytics"),
+    ("records", "Records"),
+]
+
 st.set_page_config(
     page_title="Work-Life Balance Manager",
     page_icon="⚖️",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 
@@ -93,7 +102,7 @@ def _send_telegram_alert(text):
 
 
 # =========================================================
-# 2. PROFESSIONAL RESPONSIVE DESIGN AND ANIMATIONS
+# 2. PROFESSIONAL RESPONSIVE DESIGN AND CHARTS
 # =========================================================
 
 try:
@@ -139,34 +148,42 @@ except sqlite3.Error as error:
 
 
 # =========================================================
-# 4. APPLICATION HEADER
+# 4. HEADER & SINGLE CLEAN NAVIGATION SWITCHER
 # =========================================================
 
+st.session_state.setdefault("panel", "overview")
+panel_keys = [k for k, _ in PANEL_OPTIONS]
+panel_labels = {k: lbl for k, lbl in PANEL_OPTIONS}
+
 st.title("⚖️ Work-Life Balance Manager")
+st.caption("Simple daily time tracking, balance insights, and two-way reminders — built for desktop & mobile.")
 
-st.markdown("#### Your time, organized. Your routine, understood.")
-
-st.caption(
-    "Track daily activities, monitor time allocation, "
-    "and explore your work-life patterns."
+chosen_panel_label = st.radio(
+    "Navigation",
+    options=[panel_labels[k] for k in panel_keys],
+    index=panel_keys.index(st.session_state["panel"]) if st.session_state["panel"] in panel_keys else 0,
+    horizontal=True,
+    label_visibility="collapsed",
+    key="clean_nav_radio",
 )
+label_to_key = {v: k for k, v in panel_labels.items()}
+st.session_state["panel"] = label_to_key.get(chosen_panel_label, "overview")
 
-with st.expander("Application information"):
+with st.expander("ℹ️ App & Database Info", expanded=False):
     st.write("Application: Work-Life Balance Manager")
-    st.write("Database: SQLite")
-    st.write("Charts: Plotly")
-    st.write("Interface: Streamlit")
-    st.write("Database location:")
+    st.write("Database: SQLite | Charts: Plotly | Interface: Streamlit")
     st.code(str(DB_PATH))
 
 
 # =========================================================
-# 5. ADD ACTIVITY FORM & COMPACT QUICK PRESETS (Direct Save)
+# 5. SIDEBAR: QUICK PRESETS, DAY PACK, TEMPLATES, FORM & DEMO DATA
 # =========================================================
 
 today = date.today()
+today_logged_now = get_daily_total(today)
 
 st.sidebar.title("➕ Add an activity")
+st.sidebar.caption(f"Today logged: **{today_logged_now:.2f}h** / 24.00h")
 
 st.sidebar.markdown("**⚡ Quick Presets (1-Click Save):**")
 preset_col1, preset_col2, preset_col3 = st.sidebar.columns(3)
@@ -206,6 +223,20 @@ with preset_col3:
                 st.sidebar.warning(message)
         except Exception as e:
             st.sidebar.error(str(e))
+
+with st.sidebar.expander("📦 1-Click Day Pack", expanded=False):
+    pack_choice = st.selectbox(
+        "Choose bundle",
+        ["Balanced Day", "Study / Project Sprint"],
+        key="day_pack_choice",
+    )
+    if st.button("⚡ Apply Day Pack Today", use_container_width=True, key="apply_day_pack_btn"):
+        ok_p, msg_p = log_day_pack(today, pack_choice)
+        if ok_p:
+            st.sidebar.success(msg_p)
+            st.rerun()
+        else:
+            st.sidebar.warning(msg_p)
 
 st.sidebar.markdown("---")
 
@@ -260,74 +291,49 @@ with st.sidebar.expander("📌 Routine Templates & Catch-Up", expanded=False):
                 st.error(msg)
 
 with st.sidebar.form("add_activity_form", clear_on_submit=True):
-    activity_date = st.date_input(
-        "Activity date",
-        value=today,
-    )
-
-    activity_type = st.selectbox(
-        "Activity",
-        ACTIVITIES,
-    )
-
-    duration = st.number_input(
-        "Duration (hours)",
-        min_value=0.25,
-        max_value=24.0,
-        value=1.0,
-        step=0.25,
-    )
-
-    notes = st.text_input(
-        "Notes (optional)",
-        max_chars=200,
-    )
-
-    save_clicked = st.form_submit_button(
-        "💾 Save activity",
-        use_container_width=True,
-    )
+    activity_date = st.date_input("Activity date", value=today)
+    activity_type = st.selectbox("Activity", ACTIVITIES)
+    duration = st.number_input("Duration (hours)", min_value=0.25, max_value=24.0, value=1.0, step=0.25)
+    notes = st.text_input("Notes (optional)", max_chars=200)
+    save_clicked = st.form_submit_button("💾 Save activity", use_container_width=True)
 
 if save_clicked:
     try:
-        saved, message = save_activity(
-            activity_date,
-            activity_type,
-            float(duration),
-            notes,
-        )
-
+        saved, message = save_activity(activity_date, activity_type, float(duration), notes)
         if saved:
             st.sidebar.success(message)
             st.rerun()
         else:
             st.sidebar.error(message)
-
     except (sqlite3.Error, ValueError) as error:
         st.sidebar.error(f"Could not save activity: {error}")
 
+with st.sidebar.expander("🧪 Demo Data Helper", expanded=False):
+    st.caption("Safely backs up SQLite first, then fills empty days across the last 14 days.")
+    if st.button("🎲 Load Sample Demo Data", use_container_width=True, key="seed_demo_btn"):
+        ok_s, msg_s = seed_sample_demo_data(today)
+        if ok_s:
+            st.sidebar.success(msg_s)
+            st.rerun()
+        else:
+            st.sidebar.error(msg_s)
+
 
 # =========================================================
-# 6. DATE FILTERS
+# 6. DATE RANGE & KEY METRICS
 # =========================================================
 
-st.header("📊 Dashboard Overview")
+with st.expander("🗓️ Date Filter", expanded=False):
+    filter_col1, filter_col2 = st.columns(2)
+    with filter_col1:
+        start_date = st.date_input("From", value=today - timedelta(days=6), key="filter_start")
+    with filter_col2:
+        end_date = st.date_input("To", value=today, key="filter_end")
 
-filter_col1, filter_col2 = st.columns(2)
-
-with filter_col1:
-    start_date = st.date_input(
-        "From",
-        value=today - timedelta(days=6),
-        key="filter_start",
-    )
-
-with filter_col2:
-    end_date = st.date_input(
-        "To",
-        value=today,
-        key="filter_end",
-    )
+if "filter_start" not in st.session_state:
+    start_date = today - timedelta(days=6)
+if "filter_end" not in st.session_state:
+    end_date = today
 
 if start_date > end_date:
     st.error("The start date cannot be later than the end date.")
@@ -338,31 +344,6 @@ try:
 except (sqlite3.Error, pd.errors.DatabaseError) as error:
     st.error(f"Could not load activity records: {error}")
     st.stop()
-
-
-# =========================================================
-# 6B. HIGHLIGHT CARDS (click a card to open its panel)
-# =========================================================
-
-st.session_state.setdefault("panel", "overview")
-
-if st.session_state["panel"] == "overview" and not df.empty:
-    total_work_in_df = float(df.loc[df["activity_type"] == "Work", "duration_hours"].sum())
-    active_days_count = int(df["activity_date"].nunique())
-    avg_work_per_day = total_work_in_df / max(active_days_count, 1)
-
-    if avg_work_per_day >= 8.0:
-        st.warning(
-            f"⚠️ **High Workload Alert:** Your average work duration is **{avg_work_per_day:.1f} hours/day** in this date range. "
-            "Consider taking short breaks, scheduling personal care, or light exercise to avoid burnout!"
-        )
-    elif total_work_in_df > 0:
-        st.info("💡 **Tip:** Your work-life balance is looking healthy and balanced for this period. Keep it up!")
-
-
-def _open_panel(panel_name):
-    st.session_state["panel"] = panel_name
-
 
 total_hours = float(df["duration_hours"].sum()) if not df.empty else 0.0
 work_hours = float(df.loc[df["activity_type"] == "Work", "duration_hours"].sum()) if not df.empty else 0.0
@@ -383,87 +364,56 @@ try:
 except (sqlite3.Error, pd.errors.DatabaseError):
     card_week, upcoming_plans = {"score": None, "label": ""}, 0
 
-highlight_cards = [
-    (
-        "overview",
-        "🕒 Overview",
-        f"{total_hours:.1f} h",
-        f"{work_hours:.1f} h work, {sleep_hours:.1f} h sleep · {streak_days}d streak",
-    ),
-    ("analytics", "📈 Analytics", f"{average_per_day:.1f} h", "average per active day"),
-    ("records", "🗂️ Records", f"{len(df)}", "activity records"),
-    (
-        "balance",
-        "🧠 Balance",
-        "n/a" if card_week["score"] is None else f"{card_week['score']} / 100",
-        card_week["label"],
-    ),
-    ("planner", "🗓️ Planner", f"{upcoming_plans}", "plans in the next 30 days"),
-]
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Today Logged", f"{today_logged_now:.1f} / 24h")
+m2.metric("Streak", f"{streak_days}d")
+m3.metric("Balance Score", "—" if card_week["score"] is None else f"{card_week['score']}/100")
+m4.metric("Upcoming Plans", f"{upcoming_plans}")
 
-for card_column, (card_key, card_label, card_value, card_note) in zip(
-    st.columns(len(highlight_cards)), highlight_cards
-):
-    with card_column:
-        card_active = st.session_state["panel"] == card_key
-        st.metric(card_label, card_value)
-        st.caption(card_note)
-        clean_name = card_label.split(" ", 1)[1] if " " in card_label else card_label
-        button_text = f"Viewing {clean_name}" if card_active else f"Open {clean_name}"
-
-        st.button(
-            button_text,
-            key=f"open_{card_key}",
-            on_click=_open_panel,
-            args=(card_key,),
-            type="primary" if card_active else "secondary",
-            use_container_width=True,
+if st.session_state["panel"] == "overview" and not df.empty:
+    total_work_in_df = float(df.loc[df["activity_type"] == "Work", "duration_hours"].sum())
+    active_days_count = int(df["activity_date"].nunique())
+    avg_work_per_day = total_work_in_df / max(active_days_count, 1)
+    if avg_work_per_day >= 8.0:
+        st.warning(
+            f"⚠️ **High Workload Alert:** Average work is **{avg_work_per_day:.1f}h/day** in this range. "
+            "Take short breaks, stretch, or wind down early."
         )
 
 
 # =========================================================
-# 7. MAIN CHARTS
+# 7. OVERVIEW PANEL (1-TAP MOBILE LOG, CHARTS, POMODORO & CHECK-IN)
 # =========================================================
 
 if st.session_state["panel"] == "overview":
+    st.subheader("⚡ 1-Tap Quick Log (Mobile Friendly)")
+    tap_cols = st.columns(4)
+    quick_taps = [
+        ("+1h Work", "Work", 1.0, "Quick 1-tap work"),
+        ("+1h Study", "Study", 1.0, "Quick 1-tap study"),
+        ("+45m Exer", "Exercise", 0.75, "Quick 1-tap exercise"),
+        ("+7h Sleep", "Sleep", 7.0, "Quick 1-tap sleep"),
+    ]
+    for t_col, (btn_lbl, act_t, hrs_v, note_v) in zip(tap_cols, quick_taps):
+        with t_col:
+            if st.button(btn_lbl, key=f"mobile_tap_{act_t}", use_container_width=True):
+                ok_t, msg_t = save_activity(today, act_t, hrs_v, note_v)
+                if ok_t:
+                    st.toast(f"Logged {btn_lbl}!")
+                    st.rerun()
+                else:
+                    st.warning(msg_t)
+
+    today_hours = get_daily_total(today)
+    remaining_hours = max(0.0, 24.0 - today_hours)
+    st.progress(
+        min(today_hours / 24.0, 1.0),
+        text=f"Today: {today_hours:.2f}h logged · {remaining_hours:.2f}h unlogged in 24h",
+    )
+
     if df.empty:
-        st.info(
-            "No activities found in this date range. "
-            "Add an activity using the sidebar."
-        )
+        st.info("No activities found in this date range. Use the 1-Tap buttons above, sidebar, or Demo Data Helper.")
     else:
-        st.subheader("⏱️ Today's Time Tracker")
-
-        today_hours = get_daily_total(today)
-        remaining_hours = max(0.0, 24.0 - today_hours)
-
-        progress_col1, progress_col2, streak_col = st.columns([3, 1, 1])
-
-        with progress_col1:
-            st.write(f"**{today_hours:.2f} of 24 hours logged**")
-            st.progress(
-                min(today_hours / 24.0, 1.0),
-                text=f"{min(today_hours / 24.0 * 100, 100):.1f}% logged",
-            )
-
-        with progress_col2:
-            st.metric("Unlogged hours", f"{remaining_hours:.2f}")
-
-        with streak_col:
-            st.metric("🔥 Logging streak", f"{streak_days} day(s)")
-
-        if today_hours > 24:
-            st.warning("Today's records exceed 24 hours. Review overlapping entries.")
-        elif today_hours == 24:
-            st.success("All 24 hours have been accounted for.")
-        else:
-            st.caption(
-                "Unlogged hours are time not recorded in the app, "
-                "not necessarily free time."
-            )
-
-        st.divider()
-
         category_totals = (
             df.groupby("activity_type", as_index=False)["duration_hours"]
             .sum()
@@ -471,66 +421,30 @@ if st.session_state["panel"] == "overview":
         )
 
         chart_col1, chart_col2 = st.columns(2)
-
         with chart_col1:
             st.subheader("Time by activity")
-
-            pie_chart = px.pie(
-                category_totals,
-                names="activity_type",
-                values="duration_hours",
-                hole=0.48,
-            )
-
+            pie_chart = px.pie(category_totals, names="activity_type", values="duration_hours", hole=0.48)
             pie_chart.update_traces(
                 textposition="inside",
                 textinfo="percent",
-                hovertemplate=(
-                    "<b>%{label}</b><br>"
-                    "Hours: %{value:.2f}<br>"
-                    "Share: %{percent}"
-                    "<extra></extra>"
-                ),
+                hovertemplate="<b>%{label}</b><br>Hours: %{value:.2f}<br>Share: %{percent}<extra></extra>",
             )
-
-            pie_chart.update_layout(
-                template="plotly_dark",
-                margin=dict(l=10, r=10, t=20, b=10),
-                legend_title_text="Activity",
-            )
-
+            pie_chart.update_layout(template="plotly_dark", margin=dict(l=10, r=10, t=20, b=10), legend_title_text="Activity")
             st.plotly_chart(pie_chart, use_container_width=True)
 
         with chart_col2:
             st.subheader("Daily hours by activity")
-
-            daily = (
-                df.groupby(["activity_date", "activity_type"], as_index=False)["duration_hours"]
-                .sum()
-            )
+            daily = df.groupby(["activity_date", "activity_type"], as_index=False)["duration_hours"].sum()
             daily["activity_date"] = daily["activity_date"].astype(str)
-
             bar_chart = px.bar(
                 daily,
                 x="activity_date",
                 y="duration_hours",
                 color="activity_type",
                 barmode="stack",
-                labels={
-                    "activity_date": "Date",
-                    "duration_hours": "Hours",
-                    "activity_type": "Activity",
-                },
+                labels={"activity_date": "Date", "duration_hours": "Hours", "activity_type": "Activity"},
             )
-
-            bar_chart.update_traces(
-                hovertemplate=(
-                    "<b>%{fullData.name}</b><br>"
-                    "Hours: %{y:.2f}"
-                    "<extra></extra>"
-                )
-            )
-
+            bar_chart.update_traces(hovertemplate="<b>%{fullData.name}</b><br>Hours: %{y:.2f}<extra></extra>")
             bar_chart.update_layout(
                 template="plotly_dark",
                 height=350,
@@ -539,12 +453,7 @@ if st.session_state["panel"] == "overview":
                 xaxis=dict(title="Date", type="category", tickangle=-30),
                 yaxis=dict(title="Hours", rangemode="tozero"),
             )
-
-            st.plotly_chart(
-                bar_chart,
-                use_container_width=True,
-                config={"displayModeBar": False},
-            )
+            st.plotly_chart(bar_chart, use_container_width=True, config={"displayModeBar": False})
 
     st.divider()
     st.subheader("🎯 Live Pomodoro Timer & Daily Check-In")
@@ -567,11 +476,7 @@ if st.session_state["panel"] == "overview":
             format_func=lambda item: item[0],
             key="pomo_mode_select",
         )
-        pomo_topic = st.text_input(
-            "Focus topic",
-            placeholder="e.g. SQL window functions, PPT demo",
-            key="pomo_topic_input",
-        )
+        pomo_topic = st.text_input("Focus topic", placeholder="e.g. SQL window functions, PPT demo", key="pomo_topic_input")
 
         p_btn1, p_btn2 = st.columns(2)
         with p_btn1:
@@ -654,266 +559,11 @@ if st.session_state["panel"] == "overview":
 
 
 # =========================================================
-# 8. ADVANCED ANALYTICS
-# =========================================================
-
-if st.session_state["panel"] == "analytics":
-    st.header("📈 Advanced Analytics")
-
-    if df.empty:
-        st.info("Add activities to view advanced analytics.")
-    else:
-        analytics_col1, analytics_col2 = st.columns(2)
-
-        allocation = (
-            df.groupby("activity_type", as_index=False)["duration_hours"]
-            .sum()
-            .sort_values("duration_hours", ascending=False)
-        )
-
-        total_allocation = float(allocation["duration_hours"].sum())
-        allocation["percentage"] = allocation["duration_hours"] / total_allocation * 100
-        allocation["percentage_label"] = allocation["percentage"].map(lambda value: f"{value:.2f}%")
-
-        with analytics_col1:
-            st.subheader("Time Allocation (%)")
-
-            display_allocation = allocation[
-                ["activity_type", "duration_hours", "percentage"]
-            ].rename(
-                columns={
-                    "activity_type": "Activity",
-                    "duration_hours": "Total Hours",
-                    "percentage": "Share (%)",
-                }
-            )
-
-            st.dataframe(
-                display_allocation.style.format({
-                    "Total Hours": "{:.2f}",
-                    "Share (%)": "{:.2f}%",
-                }),
-                use_container_width=True,
-                hide_index=True,
-            )
-
-            allocation_chart = px.bar(
-                allocation,
-                x="activity_type",
-                y="percentage",
-                text="percentage_label",
-                labels={
-                    "activity_type": "Activity",
-                    "percentage": "Share of Logged Time (%)",
-                },
-                title="Activity Distribution",
-            )
-
-            allocation_chart.update_traces(
-                texttemplate="%{y:.2f}%",
-                textposition="outside",
-                hovertemplate="<b>%{x}</b><br>Share: %{y:.2f}%<extra></extra>",
-            )
-
-            allocation_chart.update_layout(
-                template="plotly_dark",
-                yaxis_range=[0, 110],
-                yaxis_ticksuffix="%",
-                margin=dict(l=10, r=10, t=45, b=10),
-            )
-
-            st.plotly_chart(allocation_chart, use_container_width=True)
-
-        with analytics_col2:
-            st.subheader("Time Trends")
-
-            trend_period = st.selectbox(
-                "Group data by",
-                ["Daily", "Weekly", "Monthly"],
-                key="trend_period",
-            )
-
-            trend_data = df.copy()
-            trend_data["activity_date"] = pd.to_datetime(trend_data["activity_date"])
-
-            if trend_period == "Daily":
-                trend_data["period"] = trend_data["activity_date"].dt.strftime("%Y-%m-%d")
-            elif trend_period == "Weekly":
-                trend_data["period"] = (
-                    trend_data["activity_date"]
-                    .dt.to_period("W-SUN")
-                    .dt.start_time.dt.strftime("%Y-%m-%d")
-                )
-            else:
-                trend_data["period"] = trend_data["activity_date"].dt.strftime("%Y-%m")
-
-            trend_summary = (
-                trend_data.groupby(["period", "activity_type"], as_index=False)["duration_hours"]
-                .sum()
-            )
-
-            trend_chart = px.bar(
-                trend_summary,
-                x="period",
-                y="duration_hours",
-                color="activity_type",
-                barmode="stack",
-                labels={
-                    "period": trend_period,
-                    "duration_hours": "Hours",
-                    "activity_type": "Activity",
-                },
-                title=f"{trend_period} Activity Hours",
-            )
-
-            trend_chart.update_layout(
-                template="plotly_dark",
-                height=380,
-                margin=dict(l=20, r=20, t=45, b=30),
-                legend_title_text="Activity",
-                xaxis=dict(title=trend_period, type="category", tickangle=-30),
-                yaxis=dict(title="Hours", rangemode="tozero"),
-                hovermode="x unified",
-            )
-
-            trend_chart.update_xaxes(type="category")
-            st.plotly_chart(trend_chart, use_container_width=True)
-
-        st.subheader("🔎 Data Quality Checks")
-
-        daily_totals = df.groupby("activity_date")["duration_hours"].sum()
-        missing_notes = df["notes"].fillna("").astype(str).str.strip().eq("").sum()
-
-        q1, q2, q3 = st.columns(3)
-        q1.metric("Dates with records", int(df["activity_date"].nunique()))
-        q2.metric("Dates exceeding 24 hours", int((daily_totals > 24).sum()))
-        q3.metric("Records with missing notes", int(missing_notes))
-
-        if (daily_totals > 24).any():
-            st.warning("Some dates exceed 24 logged hours. Review records for overlaps or errors.")
-        else:
-            st.success("No daily totals exceed 24 hours in the selected period.")
-
-        st.caption(
-            "Missing notes are an indicator, not necessarily an error. "
-            "Suggestions are informational and not medical advice."
-        )
-
-
-# =========================================================
-# 9. ACTIVITY RECORDS, CSV EXPORT, BACKUP, EDIT AND DELETE
-# =========================================================
-
-if st.session_state["panel"] == "records":
-    st.header("🗂️ Activity Records & Export")
-
-    backup_bytes = get_database_backup_bytes()
-    if backup_bytes:
-        st.download_button(
-            "🛡️ Download SQLite Database Backup (.db)",
-            data=backup_bytes,
-            file_name=f"work_life_balance_backup_{today}.db",
-            mime="application/octet-stream",
-        )
-
-    if df.empty:
-        st.info("No records are available for the selected date range.")
-    else:
-        display_records = df[
-            ["id", "activity_date", "activity_type", "duration_hours", "notes"]
-        ].copy()
-
-        st.dataframe(display_records, use_container_width=True, hide_index=True)
-
-        col_exp1, col_exp2 = st.columns(2)
-        with col_exp1:
-            st.download_button(
-                "⬇️ Download Filtered Report (CSV)",
-                data=display_records.to_csv(index=False).encode("utf-8"),
-                file_name=f"work_life_balance_report_{start_date}_to_{end_date}.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-        with col_exp2:
-            total_logged_hours = display_records["duration_hours"].sum()
-            st.info(
-                f"📊 Total hours in this report: **{total_logged_hours:.2f} hrs** "
-                f"across {len(display_records)} records."
-            )
-
-        st.divider()
-        st.subheader("✏️ Edit or delete a record")
-
-        record_ids = df["id"].astype(int).tolist()
-        selected_id = st.selectbox("Select record ID", record_ids, key="selected_record_id")
-        selected = df.loc[df["id"] == selected_id].iloc[0]
-        selected_type = selected["activity_type"]
-        edit_activities = ACTIVITIES + [selected_type] if selected_type not in ACTIVITIES else ACTIVITIES
-
-        with st.form("edit_activity_form"):
-            edit_date = st.date_input("Edit date", value=selected["activity_date"])
-            edit_type = st.selectbox(
-                "Edit activity",
-                edit_activities,
-                index=edit_activities.index(selected_type),
-            )
-            edit_hours = st.number_input(
-                "Edit duration (hours)",
-                min_value=0.25,
-                max_value=24.0,
-                value=float(selected["duration_hours"]),
-                step=0.25,
-            )
-            current_notes = "" if pd.isna(selected["notes"]) else str(selected["notes"])
-            edit_notes = st.text_input("Edit notes", value=current_notes, max_chars=200)
-            update_clicked = st.form_submit_button("Update record")
-
-        if update_clicked:
-            try:
-                updated, message = update_activity(
-                    selected_id,
-                    edit_date,
-                    edit_type,
-                    float(edit_hours),
-                    edit_notes,
-                )
-                if updated:
-                    st.success(message)
-                    st.rerun()
-                else:
-                    st.error(message)
-            except sqlite3.Error as error:
-                st.error(f"Could not update record: {error}")
-
-        confirm_delete = st.checkbox(
-            f"I confirm that I want to delete record ID {selected_id}",
-            key="confirm_delete",
-        )
-
-        if st.button("🗑️ Delete selected record"):
-            if not confirm_delete:
-                st.warning("Confirm deletion before continuing.")
-            else:
-                try:
-                    if delete_activity(selected_id):
-                        st.success("Record deleted successfully.")
-                        st.rerun()
-                    else:
-                        st.error("Record not found.")
-                except sqlite3.Error as error:
-                    st.error(f"Could not delete record: {error}")
-
-
-# =========================================================
-# 9B. WEEKLY BALANCE SCORE, PROGRESS BARS & SMART SUGGESTIONS
+# 8. BALANCE PANEL (SCORE, WoW, BURNOUT, GOAL PACE, COACH, GOALS & SUGGESTIONS)
 # =========================================================
 
 if st.session_state["panel"] == "balance":
     st.header("🧠 Balance Score & Smart Suggestions")
-    st.caption(
-        "Your last 7 days are compared with weekly targets for each life area. "
-        "Free time left today is then filled with what you have neglected most."
-    )
 
     now_ist = datetime.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None)
     today_ist = now_ist.date()
@@ -939,20 +589,14 @@ if st.session_state["panel"] == "balance":
     free_hours = remaining_today(logged_today, pending_hours)
 
     score_col, logged_col, planned_col, free_col = st.columns(4)
-    score_col.metric(
-        "⚖️ Weekly balance score",
-        "—" if weekly["score"] is None else f"{weekly['score']} / 100",
-    )
+    score_col.metric("⚖️ Weekly balance score", "—" if weekly["score"] is None else f"{weekly['score']} / 100")
     score_col.caption(weekly["label"])
     logged_col.metric("✅ Logged today", f"{logged_today:.2f} h")
     planned_col.metric("📅 Planned (still ahead)", f"{pending_hours:.2f} h")
     free_col.metric("🆓 Unplanned today", f"{free_hours:.2f} h")
 
     st.divider()
-
-    # Week-over-Week Comparison
     st.subheader("📊 Week-over-Week (WoW) Comparison")
-    st.caption("Current 7-day window compared against the previous 7-day window.")
 
     cur_total = float(week_df["duration_hours"].sum()) if not week_df.empty else 0.0
     prev_total = float(prev_week_df["duration_hours"].sum()) if not prev_week_df.empty else 0.0
@@ -987,40 +631,29 @@ if st.session_state["panel"] == "balance":
     if weekly.get("rows"):
         st.divider()
         st.subheader("⏳ Goal Pace & Remaining Effort")
-        st.caption("Shows how much effort is still needed across the 7-day window.")
         pace_rows = compute_goal_pace(weekly["rows"], weekly.get("active_days", 0))
         for p_item in pace_rows:
             st.markdown(f"- **{p_item['category']}:** {p_item['status']}")
 
     st.divider()
-
     st.subheader("🤖 Weekly Health & Productivity Coach")
     with st.spinner("Analyzing your weekly routine..."):
         from ai_coach import get_ai_weekly_coach_insights
 
         score_val = weekly["score"] if weekly["score"] is not None else 50
         ai_advice = get_ai_weekly_coach_insights(
-            week_df,
-            cur_total,
-            cur_work,
-            cur_sleep,
-            score_val,
-            latest_checkin=latest_checkin,
+            week_df, cur_total, cur_work, cur_sleep, score_val, latest_checkin=latest_checkin
         )
         st.markdown(ai_advice)
 
     st.divider()
-
     st.subheader("🎯 Weekly Goals Progress")
-    st.caption("Track your actual logged hours over the last 7 days against your set weekly targets.")
-
     if weekly["rows"]:
         for row in weekly["rows"]:
             cat = row["category"]
             actual = float(row["actual"])
             target = float(row["target"])
             ratio = min(actual / target, 1.0) if target > 0 else 0.0
-
             col_p1, col_p2 = st.columns([2, 3])
             with col_p1:
                 st.markdown(f"**{cat}**: {actual:.1f}h / {target:.1f}h target")
@@ -1041,7 +674,6 @@ if st.session_state["panel"] == "balance":
         )
         st.plotly_chart(balance_fig, use_container_width=True)
 
-
     def _reset_goals_callback():
         try:
             reset_goal_hours()
@@ -1051,13 +683,7 @@ if st.session_state["panel"] == "balance":
         except sqlite3.Error as error:
             st.session_state["goals_message"] = ("error", f"Could not reset goals: {error}")
 
-
     with st.expander("⚙️ My weekly goals", expanded=False):
-        st.caption(
-            "Set how many hours per week you want for each area. 'At least' goals "
-            "are minimums to reach; 'at most' is a limit (for example work). The "
-            "score and suggestions above use these numbers."
-        )
         for goal_category in goals:
             st.session_state.setdefault(f"goal_{goal_category}", float(goals[goal_category][1]))
 
@@ -1076,12 +702,6 @@ if st.session_state["panel"] == "balance":
             goals_submitted = st.form_submit_button("💾 Save goals")
 
         st.button("↩️ Reset to defaults", on_click=_reset_goals_callback)
-
-        minimum_total = sum(
-            hours for name, hours in new_goals.items() if WEEKLY_TARGETS[name][0] == "min"
-        )
-        st.caption(f"Your 'at least' goals add up to {minimum_total:.1f} of 168 hours in a week.")
-
         goals_message = st.session_state.pop("goals_message", None)
         if goals_message:
             (st.success if goals_message[0] == "success" else st.error)(goals_message[1])
@@ -1100,20 +720,14 @@ if st.session_state["panel"] == "balance":
                     st.error(f"Could not save goals: {error}")
 
     st.subheader("💡 Suggested plan for the rest of today")
-    suggestions, suggestion_tips = suggest_activities(
-        now_ist, plan_windows, weekly, free_hours
-    )
-
+    suggestions, suggestion_tips = suggest_activities(now_ist, plan_windows, weekly, free_hours)
     for tip in suggestion_tips:
         st.info(tip)
 
     for index, item in enumerate(suggestions):
         text_col, button_col = st.columns([4, 1])
         with text_col:
-            st.markdown(
-                f"**🕒 {item['start']:%H:%M} – {item['end']:%H:%M} · "
-                f"{item['category']}** ({item['hours']:.2f} h)"
-            )
+            st.markdown(f"**🕒 {item['start']:%H:%M} – {item['end']:%H:%M} · {item['category']}** ({item['hours']:.2f} h)")
             st.caption(item["reason"])
         with button_col:
             if st.button(
@@ -1139,52 +753,25 @@ if st.session_state["panel"] == "balance":
 
 
 # =========================================================
-# 10. ACTIVITY PLANNER
+# 9. PLANNER PANEL (ADD PLANS, MANAGE PLANS, QUICK ACTIONS, EDIT & DELETE)
 # =========================================================
 
 if st.session_state["panel"] == "planner":
     st.header("🗓️ Activity Planner")
-    st.caption("Plan your day, then update each activity as it progresses.")
-
     planner_tab_add, planner_tab_manage = st.tabs(["➕ Add a plan", "📋 Manage plans"])
 
     with planner_tab_add:
         with st.form("add_planned_activity_form", clear_on_submit=True):
             plan_col1, plan_col2 = st.columns(2)
-
             with plan_col1:
-                planned_date = st.date_input(
-                    "Planned date",
-                    value=today,
-                    key="planned_activity_date",
-                )
-                planned_type = st.selectbox(
-                    "Activity type",
-                    ACTIVITIES,
-                    key="planned_activity_type",
-                )
-                planned_start = st.time_input(
-                    "Start time",
-                    value=datetime.strptime("09:00", "%H:%M").time(),
-                    key="planned_start_time",
-                )
-
+                planned_date = st.date_input("Planned date", value=today, key="planned_activity_date")
+                planned_type = st.selectbox("Activity type", ACTIVITIES, key="planned_activity_type")
+                planned_start = st.time_input("Start time", value=datetime.strptime("09:00", "%H:%M").time(), key="planned_start_time")
             with plan_col2:
-                planned_end = st.time_input(
-                    "End time",
-                    value=datetime.strptime("10:00", "%H:%M").time(),
-                    key="planned_end_time",
-                )
-                planned_notes = st.text_input(
-                    "Notes (optional)",
-                    max_chars=200,
-                    key="planned_activity_notes",
-                )
+                planned_end = st.time_input("End time", value=datetime.strptime("10:00", "%H:%M").time(), key="planned_end_time")
+                planned_notes = st.text_input("Notes (optional)", max_chars=200, key="planned_activity_notes")
 
-            save_plan_clicked = st.form_submit_button(
-                "💾 Save planned activity",
-                use_container_width=True,
-            )
+            save_plan_clicked = st.form_submit_button("💾 Save planned activity", use_container_width=True)
 
         if save_plan_clicked:
             try:
@@ -1206,17 +793,9 @@ if st.session_state["panel"] == "planner":
     with planner_tab_manage:
         range_col1, range_col2 = st.columns(2)
         with range_col1:
-            planner_from = st.date_input(
-                "Show plans from",
-                value=today - timedelta(days=7),
-                key="planner_filter_from",
-            )
+            planner_from = st.date_input("Show plans from", value=today - timedelta(days=7), key="planner_filter_from")
         with range_col2:
-            planner_to = st.date_input(
-                "Show plans to",
-                value=today + timedelta(days=30),
-                key="planner_filter_to",
-            )
+            planner_to = st.date_input("Show plans to", value=today + timedelta(days=30), key="planner_filter_to")
 
         if planner_from > planner_to:
             st.error("The start date cannot be later than the end date.")
@@ -1243,20 +822,12 @@ if st.session_state["panel"] == "planner":
                     return datetime.combine(plan_date, plan_time).replace(tzinfo=india_tz)
 
                 plan_rows = planned_df.copy()
-                plan_rows["_start_dt"] = plan_rows.apply(
-                    lambda row: _plan_datetime(row, "start_time"), axis=1
-                )
-                plan_rows["_end_dt"] = plan_rows.apply(
-                    lambda row: _plan_datetime(row, "end_time"), axis=1
-                )
+                plan_rows["_start_dt"] = plan_rows.apply(lambda row: _plan_datetime(row, "start_time"), axis=1)
+                plan_rows["_end_dt"] = plan_rows.apply(lambda row: _plan_datetime(row, "end_time"), axis=1)
                 is_planned = plan_rows["status"].eq("Planned")
-                active_df = plan_rows[
-                    is_planned & (plan_rows["_start_dt"] <= now_local)
-                    & (plan_rows["_end_dt"] > now_local)
-                ].copy()
-                upcoming_df = plan_rows[
-                    is_planned & (plan_rows["_start_dt"] > now_local)
-                ].copy()
+
+                active_df = plan_rows[is_planned & (plan_rows["_start_dt"] <= now_local) & (plan_rows["_end_dt"] > now_local)].copy()
+                upcoming_df = plan_rows[is_planned & (plan_rows["_start_dt"] > now_local)].copy()
                 completed_df = plan_rows[plan_rows["status"].eq("Completed")].copy()
                 activity_failed_df = plan_rows[plan_rows["status"].eq("Failed")].copy()
 
@@ -1277,9 +848,7 @@ if st.session_state["panel"] == "planner":
                     if frame.empty:
                         st.info("Nothing to show in this section right now.")
                         return
-                    view = frame.drop(
-                        columns=[c for c in ["_start_dt", "_end_dt"] if c in frame.columns]
-                    ).copy()
+                    view = frame.drop(columns=[c for c in ["_start_dt", "_end_dt"] if c in frame.columns]).copy()
                     view["activity_date"] = view["activity_date"].astype(str)
                     columns = ["id", "activity_date", "start_time", "end_time", "activity_type", "status", "notes"]
                     if "activity_failure_reason" in view.columns:
@@ -1293,14 +862,8 @@ if st.session_state["panel"] == "planner":
                         st.info("No notification records in this section.")
                         return
                     columns = [
-                        "reminder_id",
-                        "activity_id",
-                        "activity_date",
-                        "start_time",
-                        "activity_type",
-                        "channel",
-                        "reminder_at",
-                        "reminder_status",
+                        "reminder_id", "activity_id", "activity_date", "start_time",
+                        "activity_type", "channel", "reminder_at", "reminder_status",
                     ]
                     if "failure_reason" in frame.columns:
                         columns.append("failure_reason")
@@ -1321,50 +884,23 @@ if st.session_state["panel"] == "planner":
                     _show_plan_table(upcoming_df)
                 with status_tabs[2]:
                     _show_plan_table(activity_failed_df)
-                    st.caption(
-                        "Activity Failed means its planned end time passed while it was still marked Planned. "
-                        "If you did complete it, select it below and set the status to Completed, "
-                        "and its hours will be added to the dashboard."
-                    )
                 with status_tabs[3]:
                     _show_reminder_table(failed_df)
-                    st.caption(
-                        "Notification Failed applies only to the individual email, Telegram, SMS or voice attempt. "
-                        "It does not change the activity status."
-                    )
                 with status_tabs[4]:
                     _show_reminder_table(sent_df)
-                    st.caption(
-                        "Sent means the provider accepted the notification request. "
-                        "Check the provider dashboard for final delivery details."
-                    )
                 with status_tabs[5]:
                     _show_plan_table(completed_df)
-                    st.caption(
-                        "Completed plans are added automatically to the dashboard activity log "
-                        "(duration = end time minus start time, within the 24-hour daily limit)."
-                    )
 
                 st.divider()
                 st.subheader("All planned activities")
                 display_plans = planned_df.copy()
                 display_plans["activity_date"] = display_plans["activity_date"].astype(str)
-                display_plans["activity_failure_reason"] = (
-                    display_plans["activity_failure_reason"].fillna("").astype(str)
-                )
+                display_plans["activity_failure_reason"] = display_plans["activity_failure_reason"].fillna("").astype(str)
                 st.dataframe(
-                    display_plans[
-                        [
-                            "id",
-                            "activity_date",
-                            "start_time",
-                            "end_time",
-                            "activity_type",
-                            "status",
-                            "notes",
-                            "activity_failure_reason",
-                        ]
-                    ],
+                    display_plans[[
+                        "id", "activity_date", "start_time", "end_time",
+                        "activity_type", "status", "notes", "activity_failure_reason",
+                    ]],
                     use_container_width=True,
                     hide_index=True,
                 )
@@ -1394,6 +930,26 @@ if st.session_state["panel"] == "planner":
                 selected_start = datetime.strptime(str(selected_plan["start_time"]), "%H:%M").time()
                 selected_end = datetime.strptime(str(selected_plan["end_time"]), "%H:%M").time()
 
+                qa1, qa2 = st.columns(2)
+                with qa1:
+                    if st.button("✅ Quick Mark Completed", key="quick_complete_plan_btn", use_container_width=True):
+                        changed, msg = update_planned_activity_status(selected_plan_id, "Completed")
+                        if changed:
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.error(msg)
+                with qa2:
+                    if st.button("❌ Quick Mark Missed", key="quick_fail_plan_btn", use_container_width=True):
+                        changed, msg = update_planned_activity_status(
+                            selected_plan_id, "Failed", "Marked Missed via quick action."
+                        )
+                        if changed:
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.error(msg)
+
                 st.subheader("✏️ Edit planned activity")
                 with st.form("edit_planned_activity_form"):
                     edit_plan_col1, edit_plan_col2 = st.columns(2)
@@ -1406,24 +962,12 @@ if st.session_state["panel"] == "planner":
                         edit_plan_type = st.selectbox(
                             "Edit activity",
                             ACTIVITIES,
-                            index=(
-                                ACTIVITIES.index(selected_plan["activity_type"])
-                                if selected_plan["activity_type"] in ACTIVITIES
-                                else 0
-                            ),
+                            index=ACTIVITIES.index(selected_plan["activity_type"]) if selected_plan["activity_type"] in ACTIVITIES else 0,
                             key="edit_planned_type",
                         )
-                        edit_plan_start = st.time_input(
-                            "Edit start time",
-                            value=selected_start,
-                            key="edit_planned_start",
-                        )
+                        edit_plan_start = st.time_input("Edit start time", value=selected_start, key="edit_planned_start")
                     with edit_plan_col2:
-                        edit_plan_end = st.time_input(
-                            "Edit end time",
-                            value=selected_end,
-                            key="edit_planned_end",
-                        )
+                        edit_plan_end = st.time_input("Edit end time", value=selected_end, key="edit_planned_end")
                         edit_plan_notes = st.text_input(
                             "Edit notes",
                             value="" if pd.isna(selected_plan["notes"]) else str(selected_plan["notes"]),
@@ -1465,9 +1009,7 @@ if st.session_state["panel"] == "planner":
                     )
                     if st.button("Update status", key="update_planned_status"):
                         try:
-                            changed, message = update_planned_activity_status(
-                                selected_plan_id, new_plan_status
-                            )
+                            changed, message = update_planned_activity_status(selected_plan_id, new_plan_status)
                             if changed:
                                 st.success(message)
                                 st.rerun()
@@ -1497,15 +1039,195 @@ if st.session_state["panel"] == "planner":
 
 
 # =========================================================
-# 11. FOOTER
+# 10. ANALYTICS PANEL
+# =========================================================
+
+if st.session_state["panel"] == "analytics":
+    st.header("📈 Advanced Analytics")
+
+    if df.empty:
+        st.info("Add activities to view advanced analytics.")
+    else:
+        analytics_col1, analytics_col2 = st.columns(2)
+
+        allocation = (
+            df.groupby("activity_type", as_index=False)["duration_hours"]
+            .sum()
+            .sort_values("duration_hours", ascending=False)
+        )
+        total_allocation = float(allocation["duration_hours"].sum())
+        allocation["percentage"] = allocation["duration_hours"] / total_allocation * 100
+        allocation["percentage_label"] = allocation["percentage"].map(lambda value: f"{value:.2f}%")
+
+        with analytics_col1:
+            st.subheader("Time Allocation (%)")
+            display_allocation = allocation[["activity_type", "duration_hours", "percentage"]].rename(
+                columns={"activity_type": "Activity", "duration_hours": "Total Hours", "percentage": "Share (%)"}
+            )
+            st.dataframe(
+                display_allocation.style.format({"Total Hours": "{:.2f}", "Share (%)": "{:.2f}%"}),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            allocation_chart = px.bar(
+                allocation,
+                x="activity_type",
+                y="percentage",
+                text="percentage_label",
+                labels={"activity_type": "Activity", "percentage": "Share of Logged Time (%)"},
+                title="Activity Distribution",
+            )
+            allocation_chart.update_traces(
+                texttemplate="%{y:.2f}%",
+                textposition="outside",
+                hovertemplate="<b>%{x}</b><br>Share: %{y:.2f}%<extra></extra>",
+            )
+            allocation_chart.update_layout(
+                template="plotly_dark",
+                yaxis_range=[0, 110],
+                yaxis_ticksuffix="%",
+                margin=dict(l=10, r=10, t=45, b=10),
+            )
+            st.plotly_chart(allocation_chart, use_container_width=True)
+
+        with analytics_col2:
+            st.subheader("Time Trends")
+            trend_period = st.selectbox("Group data by", ["Daily", "Weekly", "Monthly"], key="trend_period")
+            trend_data = df.copy()
+            trend_data["activity_date"] = pd.to_datetime(trend_data["activity_date"])
+
+            if trend_period == "Daily":
+                trend_data["period"] = trend_data["activity_date"].dt.strftime("%Y-%m-%d")
+            elif trend_period == "Weekly":
+                trend_data["period"] = (
+                    trend_data["activity_date"].dt.to_period("W-SUN").dt.start_time.dt.strftime("%Y-%m-%d")
+                )
+            else:
+                trend_data["period"] = trend_data["activity_date"].dt.strftime("%Y-%m")
+
+            trend_summary = trend_data.groupby(["period", "activity_type"], as_index=False)["duration_hours"].sum()
+            trend_chart = px.bar(
+                trend_summary,
+                x="period",
+                y="duration_hours",
+                color="activity_type",
+                barmode="stack",
+                labels={"period": trend_period, "duration_hours": "Hours", "activity_type": "Activity"},
+                title=f"{trend_period} Activity Hours",
+            )
+            trend_chart.update_layout(
+                template="plotly_dark",
+                height=380,
+                margin=dict(l=20, r=20, t=45, b=30),
+                legend_title_text="Activity",
+                xaxis=dict(title=trend_period, type="category", tickangle=-30),
+                yaxis=dict(title="Hours", rangemode="tozero"),
+                hovermode="x unified",
+            )
+            trend_chart.update_xaxes(type="category")
+            st.plotly_chart(trend_chart, use_container_width=True)
+
+        st.subheader("🔎 Data Quality Checks")
+        daily_totals = df.groupby("activity_date")["duration_hours"].sum()
+        missing_notes = df["notes"].fillna("").astype(str).str.strip().eq("").sum()
+
+        q1, q2, q3 = st.columns(3)
+        q1.metric("Dates with records", int(df["activity_date"].nunique()))
+        q2.metric("Dates exceeding 24 hours", int((daily_totals > 24).sum()))
+        q3.metric("Records with missing notes", int(missing_notes))
+
+        if (daily_totals > 24).any():
+            st.warning("Some dates exceed 24 logged hours. Review records for overlaps or errors.")
+        else:
+            st.success("No daily totals exceed 24 hours in the selected period.")
+
+
+# =========================================================
+# 11. RECORDS PANEL (CSV EXPORT, DB BACKUP, EDIT & DELETE)
+# =========================================================
+
+if st.session_state["panel"] == "records":
+    st.header("🗂️ Activity Records & Export")
+
+    backup_bytes = get_database_backup_bytes()
+    if backup_bytes:
+        st.download_button(
+            "🛡️ Download SQLite Database Backup (.db)",
+            data=backup_bytes,
+            file_name=f"work_life_balance_backup_{today}.db",
+            mime="application/octet-stream",
+        )
+
+    if df.empty:
+        st.info("No records are available for the selected date range.")
+    else:
+        display_records = df[["id", "activity_date", "activity_type", "duration_hours", "notes"]].copy()
+        st.dataframe(display_records, use_container_width=True, hide_index=True)
+
+        col_exp1, col_exp2 = st.columns(2)
+        with col_exp1:
+            st.download_button(
+                "⬇️ Download Filtered Report (CSV)",
+                data=display_records.to_csv(index=False).encode("utf-8"),
+                file_name=f"work_life_balance_report_{start_date}_to_{end_date}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with col_exp2:
+            total_logged_hours = display_records["duration_hours"].sum()
+            st.info(f"📊 Total hours in this report: **{total_logged_hours:.2f} hrs** across {len(display_records)} records.")
+
+        st.divider()
+        st.subheader("✏️ Edit or delete a record")
+
+        record_ids = df["id"].astype(int).tolist()
+        selected_id = st.selectbox("Select record ID", record_ids, key="selected_record_id")
+        selected = df.loc[df["id"] == selected_id].iloc[0]
+        selected_type = selected["activity_type"]
+        edit_activities = ACTIVITIES + [selected_type] if selected_type not in ACTIVITIES else ACTIVITIES
+
+        with st.form("edit_activity_form"):
+            edit_date = st.date_input("Edit date", value=date.fromisoformat(str(selected["activity_date"])))
+            edit_type = st.selectbox("Edit activity", edit_activities, index=edit_activities.index(selected_type))
+            edit_hours = st.number_input("Edit duration (hours)", min_value=0.25, max_value=24.0, value=float(selected["duration_hours"]), step=0.25)
+            current_notes = "" if pd.isna(selected["notes"]) else str(selected["notes"])
+            edit_notes = st.text_input("Edit notes", value=current_notes, max_chars=200)
+            update_clicked = st.form_submit_button("Update record")
+
+        if update_clicked:
+            try:
+                updated, message = update_activity(selected_id, edit_date, edit_type, float(edit_hours), edit_notes)
+                if updated:
+                    st.success(message)
+                    st.rerun()
+                else:
+                    st.error(message)
+            except sqlite3.Error as error:
+                st.error(f"Could not update record: {error}")
+
+        confirm_delete = st.checkbox(f"I confirm that I want to delete record ID {selected_id}", key="confirm_delete")
+        if st.button("🗑️ Delete selected record"):
+            if not confirm_delete:
+                st.warning("Confirm deletion before continuing.")
+            else:
+                try:
+                    if delete_activity(selected_id):
+                        st.success("Record deleted successfully.")
+                        st.rerun()
+                    else:
+                        st.error("Record not found.")
+                except sqlite3.Error as error:
+                    st.error(f"Could not delete record: {error}")
+
+
+# =========================================================
+# 12. FOOTER
 # =========================================================
 
 st.divider()
-
 st.caption("Work-Life Balance Manager | Python • Streamlit • SQLite • Plotly")
-
 st.caption(
-    "Records are stored locally in SQLite on this computer. "
-    "Back up the database regularly.\n\n"
+    "Records are stored locally in SQLite on this computer. Back up the database regularly.\n"
     "Application developed by Virbhadra Yalsangi."
 )

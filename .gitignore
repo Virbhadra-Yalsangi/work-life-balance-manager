@@ -16,3 +16,8 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
+data/*.db
+data/backups/
+.streamlit/secrets.toml

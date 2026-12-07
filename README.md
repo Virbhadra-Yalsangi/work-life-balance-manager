@@ -34,3 +34,14 @@ Most time trackers only count billable or work hours, and most habit apps only c
 |   Triggers T-5m alerts & highlights|        |  /today · /log · Swap  |
 |   the next scheduled task         |        |  Updates 24h log live  |
 +-----------------------------------+        +------------------------+
+
+pip install -r requirements.txt
+
+# Terminal 1: Web Dashboard
+streamlit run app.py
+
+# Terminal 2: 5-Minute Pre-Activity Reminder Scheduler
+python scheduler.py
+
+# Terminal 3: Two-Way Telegram Bot (for /today, /log & flexible swaps)
+python telegram_bot.py
